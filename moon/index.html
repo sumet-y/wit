@@ -58,6 +58,12 @@ body.stage-4 .instruction{color:#687184}
 .feeling button{border:1px solid #3a465b;background:#1b2432;color:#dfe6f3;border-radius:10px;padding:9px 12px}
 .feeling button.selected{background:#dfe7f6;color:#111722}
 .note{width:100%;min-height:74px;background:#0d121b;border:1px solid #354157;border-radius:10px;color:#edf1f8;padding:10px;resize:vertical}
+#pauseBtn,#resumeBtn{min-width:132px}
+.toggle,.linkbtn{background:transparent;border:1px solid #344056;border-radius:9px;color:#b8c2d4;padding:9px 12px;font-size:13px}
+.history-list{list-style:none;margin:16px 0 0;padding:0;max-height:50vh;overflow-y:auto;text-align:left}
+.history-list li{border-top:1px solid #283142;padding:11px 2px;font-size:14px;line-height:1.6}
+.history-date{color:#929bad;font-size:12px}
+.history-note{color:#aab4c5;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:520px){.app{padding:17px 16px 20px}.visual-wrap{min-height:210px}.halo{width:138px;height:138px}.footer{font-size:10px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -86,8 +92,8 @@ body.stage-4 .instruction{color:#687184}
     <div class="controls">
       <button class="btn primary" id="startBtn">เริ่มฝึก</button>
       <button class="btn hidden" id="pauseBtn">พักชั่วคราว</button>
-      <button class="btn quiet hidden" id="finishBtn">จบการฝึก</button>
       <button class="btn hidden" id="resumeBtn">ฝึกต่อ</button>
+      <button class="btn quiet hidden" id="finishBtn">จบการฝึก</button>
     </div>
 
     <div class="settings" id="settings">
@@ -98,6 +104,8 @@ body.stage-4 .instruction{color:#687184}
         <option value="30">30 นาที</option>
         <option value="45">45 นาที</option>
       </select>
+      <button class="toggle" id="soundBtn" aria-pressed="true">เสียงระฆัง: เปิด</button>
+      <button class="linkbtn" id="historyBtn">ประวัติการฝึก</button>
     </div>
 
     <div class="reminder" id="reminder">เมื่อรู้ตัวว่าเผลอคิด ไม่ต้องหงุดหงิด เพียงรับรู้ว่าเผลอ แล้วกลับมาสังเกตลมหายใจอีกครั้ง</div>
@@ -107,6 +115,28 @@ body.stage-4 .instruction{color:#687184}
     <span>ไม่ต้องควบคุมลมหายใจ</span>
     <span>ค่อย ๆ วางสิ่งช่วยนำทาง</span>
   </footer>
+</div>
+
+<div class="reflection hidden" id="confirmEnd" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="dialog">
+    <h2 id="confirmTitle">จบการฝึกตอนนี้ไหม</h2>
+    <p>ถ้าแตะโดยไม่ตั้งใจ กลับไปฝึกต่อได้เลย</p>
+    <div class="controls">
+      <button class="btn primary" id="cancelEndBtn">กลับไป</button>
+      <button class="btn quiet" id="confirmEndBtn">จบการฝึก</button>
+    </div>
+  </div>
+</div>
+
+<div class="reflection hidden" id="historyPanel" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+  <div class="dialog">
+    <h2 id="historyTitle">ประวัติการฝึก</h2>
+    <p id="historyEmpty">ยังไม่มีบันทึก เมื่อฝึกเสร็จแล้วกดบันทึก รายการจะอยู่ตรงนี้</p>
+    <ul class="history-list" id="historyList"></ul>
+    <div class="controls">
+      <button class="btn primary" id="closeHistoryBtn">ปิด</button>
+    </div>
+  </div>
 </div>
 
 <div class="reflection hidden" id="reflection">
@@ -123,7 +153,7 @@ body.stage-4 .instruction{color:#687184}
     <div class="controls">
       <button class="btn primary" id="saveBtn">บันทึกและปิด</button>
     </div>
-    <p id="savedMessage" class="hidden">บันทึกไว้ในหน้านี้แล้ว</p>
+    <p id="savedMessage" class="hidden">บันทึกไว้ในเครื่องนี้แล้ว</p>
   </div>
 </div>
 
@@ -139,7 +169,48 @@ body.stage-4 .instruction{color:#687184}
   const reflection = $('reflection');
   let total = 20 * 60, remaining = total, elapsed = 0;
   let running = false, paused = false, lastTick = 0, raf = null;
-  let selectedFeeling = '';
+  let selectedFeeling = '', stageIndex = 0;
+  let audio = null, wakeLock = null;
+  let soundOn = true;
+  try { soundOn = localStorage.getItem('mindfulnessSound') !== 'off'; } catch(e) {}
+
+  function prepareAudio() {
+    // Must run inside a tap so phones allow sound later in the session.
+    if (!soundOn) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state !== 'running') audio.resume().catch(() => {});
+    } catch(e) { /* Practice still works without sound. */ }
+  }
+  function bell(volume) {
+    if (!soundOn || !audio) return;
+    const t = audio.currentTime + .05;
+    [[1,1,5],[2.01,.4,3.2],[2.98,.2,2]].forEach(([ratio, level, length]) => {
+      const osc = audio.createOscillator(), gain = audio.createGain();
+      osc.frequency.value = 396 * ratio;
+      gain.gain.setValueAtTime(.0001, t);
+      gain.gain.exponentialRampToValueAtTime(volume * level, t + .03);
+      gain.gain.exponentialRampToValueAtTime(.0001, t + length);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t); osc.stop(t + length + .1);
+    });
+  }
+  function showSound() {
+    $('soundBtn').textContent = 'เสียงระฆัง: ' + (soundOn ? 'เปิด' : 'ปิด');
+    $('soundBtn').setAttribute('aria-pressed', String(soundOn));
+  }
+  async function keepAwake() {
+    if (!running || wakeLock || !navigator.wakeLock) return;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!running || wakeLock) { lock.release(); return; }
+      wakeLock = lock;
+      lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+    } catch(e) { /* Not available, e.g. in battery saver. */ }
+  }
+  function allowSleep() {
+    if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  }
 
   const stages = [
     {at:0, cls:'stage-1', label:'ขั้นที่ 1 · มีภาพช่วยนำทาง', text:'ใช้วงกลมเป็นจุดพักสายตา จากนั้นค่อย ๆ สังเกตสัมผัสลมหายใจที่ปลายจมูก'},
@@ -158,6 +229,9 @@ body.stage-4 .instruction{color:#687184}
     for (const stage of stages) if (ratio >= stage.at) current = stage;
     app.classList.remove('stage-1','stage-2','stage-3','stage-4');
     app.classList.add(current.cls);
+    const index = stages.indexOf(current);
+    if (running && index > stageIndex && ratio < 1) bell(.12);
+    stageIndex = index;
     stageLabel.textContent = current.label;
     instruction.textContent = current.text;
   }
@@ -168,8 +242,9 @@ body.stage-4 .instruction{color:#687184}
   }
   function tick(now) {
     if (!running) return;
-    if (!lastTick) lastTick = now;
-    const delta = Math.min((now - lastTick)/1000, 1);
+    // Real clock, so time spent with the screen off still counts.
+    now = Date.now();
+    const delta = Math.max(0, (now - lastTick)/1000);
     lastTick = now;
     remaining = Math.max(0, remaining - delta);
     elapsed = total - remaining;
@@ -179,11 +254,14 @@ body.stage-4 .instruction{color:#687184}
   }
   function start() {
     if (running) return;
-    if (!paused) {
+    prepareAudio();
+    const fresh = !paused;
+    if (fresh) {
+      stageIndex = 0;
       total = Number(durationSelect.value) * 60;
       remaining = total; elapsed = 0;
     }
-    running = true; paused = false; lastTick = 0;
+    running = true; paused = false; lastTick = Date.now();
     document.body.classList.add('running');
     startBtn.classList.add('hidden');
     pauseBtn.classList.remove('hidden');
@@ -195,11 +273,14 @@ body.stage-4 .instruction{color:#687184}
     $('heading').textContent = 'อยู่กับลมหายใจ';
     $('subtitle').textContent = 'รับรู้สัมผัสบริเวณปลายจมูก โดยไม่ต้องบังคับลมหายใจ';
     updateUI();
+    if (fresh) bell(.25);
+    keepAwake();
     raf = requestAnimationFrame(tick);
   }
   function pause() {
     if (!running) return;
     running = false; paused = true;
+    allowSleep();
     cancelAnimationFrame(raf);
     pauseBtn.classList.add('hidden');
     resumeBtn.classList.remove('hidden');
@@ -210,9 +291,12 @@ body.stage-4 .instruction{color:#687184}
     running = false; paused = false;
     cancelAnimationFrame(raf);
     remaining = 0; elapsed = total; updateUI();
+    bell(.25);
     showEnd();
   }
   function showEnd() {
+    allowSleep();
+    $('confirmEnd').classList.add('hidden');
     document.body.classList.remove('running');
     reflection.classList.remove('hidden');
     pauseBtn.classList.add('hidden');
@@ -229,7 +313,8 @@ body.stage-4 .instruction{color:#687184}
     running = false; paused = false; cancelAnimationFrame(raf);
     total = Number(durationSelect.value) * 60;
     remaining = total; elapsed = 0;
-    document.body.classList.remove('running','stage-2','stage-3','stage-4');
+    document.body.classList.remove('running');
+    app.classList.remove('stage-2','stage-3','stage-4');
     app.classList.add('stage-1');
     startBtn.classList.remove('hidden');
     pauseBtn.classList.add('hidden');
@@ -258,19 +343,59 @@ body.stage-4 .instruction{color:#687184}
       feeling: selectedFeeling,
       note: $('note').value.trim()
     };
+    let saved = false;
     try {
       const history = JSON.parse(localStorage.getItem('mindfulnessSessions') || '[]');
       history.push(entry);
       localStorage.setItem('mindfulnessSessions', JSON.stringify(history.slice(-100)));
+      saved = true;
     } catch(e) { /* Storage may be unavailable; practice still works. */ }
+    $('savedMessage').textContent = saved ? 'บันทึกไว้ในเครื่องนี้แล้ว' : 'เบราว์เซอร์นี้ไม่อนุญาตให้บันทึก';
     $('savedMessage').classList.remove('hidden');
-    setTimeout(reset, 700);
+    setTimeout(reset, saved ? 700 : 2500);
+  }
+  function showHistory() {
+    let history = [];
+    try { history = JSON.parse(localStorage.getItem('mindfulnessSessions') || '[]'); } catch(e) {}
+    if (!Array.isArray(history)) history = [];
+    const list = $('historyList');
+    list.replaceChildren();
+    history.slice().reverse().forEach(entry => {
+      const li = document.createElement('li');
+      const add = (cls, text) => {
+        const div = document.createElement('div');
+        div.className = cls; div.textContent = text; li.append(div);
+      };
+      add('history-date', new Date(entry.date).toLocaleString('th-TH', {dateStyle:'medium', timeStyle:'short'}));
+      const time = entry.completedMinutes >= 1 ? 'ฝึก ' + entry.completedMinutes + ' นาที' : 'ฝึกไม่ถึง 1 นาที';
+      add('', time + (entry.feeling ? ' · ' + entry.feeling : ''));
+      if (entry.note) add('history-note', entry.note);
+      list.append(li);
+    });
+    $('historyEmpty').classList.toggle('hidden', history.length > 0);
+    $('historyPanel').classList.remove('hidden');
   }
 
   startBtn.addEventListener('click', start);
   pauseBtn.addEventListener('click', pause);
   resumeBtn.addEventListener('click', start);
-  finishBtn.addEventListener('click', finishEarly);
+  finishBtn.addEventListener('click', () => $('confirmEnd').classList.remove('hidden'));
+  $('cancelEndBtn').addEventListener('click', () => $('confirmEnd').classList.add('hidden'));
+  $('confirmEndBtn').addEventListener('click', finishEarly);
+  $('historyBtn').addEventListener('click', showHistory);
+  $('closeHistoryBtn').addEventListener('click', () => $('historyPanel').classList.add('hidden'));
+  $('soundBtn').addEventListener('click', () => {
+    soundOn = !soundOn;
+    try { localStorage.setItem('mindfulnessSound', soundOn ? 'on' : 'off'); } catch(e) {}
+    showSound();
+    prepareAudio();
+    bell(.2);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !running) return;
+    prepareAudio();
+    keepAwake();
+  });
   durationSelect.addEventListener('change', reset);
   document.querySelectorAll('.feeling button').forEach(button => {
     button.addEventListener('click', () => {
@@ -279,6 +404,7 @@ body.stage-4 .instruction{color:#687184}
     });
   });
   $('saveBtn').addEventListener('click', saveReflection);
+  showSound();
   reset();
 })();
 </script>
