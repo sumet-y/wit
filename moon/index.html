@@ -132,6 +132,7 @@ body.stage-4 .instruction{color:#687184}
   <div class="dialog">
     <h2 id="historyTitle">ประวัติการฝึก</h2>
     <p id="historyEmpty">ยังไม่มีบันทึก เมื่อฝึกเสร็จแล้วกดบันทึก รายการจะอยู่ตรงนี้</p>
+    <p id="syncStatus" role="status"></p>
     <ul class="history-list" id="historyList"></ul>
     <div class="controls">
       <button class="btn primary" id="closeHistoryBtn">ปิด</button>
@@ -335,29 +336,84 @@ body.stage-4 .instruction{color:#687184}
     $('note').value = '';
     $('savedMessage').classList.add('hidden');
   }
+  const STORE = 'mindfulnessSessions', LINK = 'mindfulnessSheet';
+  const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+  function readHistory() {
+    try {
+      const list = JSON.parse(localStorage.getItem(STORE) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch(e) { return []; }
+  }
+  function writeHistory(list) {
+    try { localStorage.setItem(STORE, JSON.stringify(list.slice(-2000))); return true; } catch(e) { return false; }
+  }
+  function readLink() {
+    try { return JSON.parse(localStorage.getItem(LINK) || 'null'); } catch(e) { return null; }
+  }
+  // Opened once from the private link inside the owner's own Google Sheet.
+  function connectFromLink() {
+    const match = location.hash.match(/^#connect=([\w-]{20,200})\.([0-9a-f]{32})$/);
+    if (!match) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    if (!confirm('เชื่อมเว็บนี้กับ Google Sheet ของคุณไหม บันทึกการฝึกในเครื่องนี้จะถูกส่งไปเก็บที่ชีตนั้น')) return;
+    try { localStorage.setItem(LINK, JSON.stringify({id: match[1], key: match[2]})); } catch(e) { return; }
+    const list = readHistory();
+    list.forEach(entry => { delete entry.synced; });
+    writeHistory(list);
+    showHistory();
+  }
+  let syncing = false, syncFailed = false;
+  function showSync() {
+    const waiting = readHistory().filter(entry => !entry.synced).length;
+    $('syncStatus').textContent = !readLink() ? 'เก็บในเครื่องนี้เท่านั้น ยังไม่ได้เชื่อม Google Sheet'
+      : syncing ? 'กำลังส่งไป Google Sheet…'
+      : waiting ? 'รอส่งไป Google Sheet ' + waiting + ' รายการ' + (syncFailed ? ' (จะลองใหม่เมื่อเปิดเว็บครั้งหน้า)' : '')
+      : 'บันทึกใน Google Sheet ครบแล้ว';
+  }
+  async function sync() {
+    const link = readLink();
+    if (!link || syncing) { showSync(); return; }
+    const list = readHistory();
+    list.forEach(entry => { if (!entry.id) entry.id = newId(); });
+    const batch = list.filter(entry => !entry.synced).slice(0, 200);
+    if (!batch.length) { showSync(); return; }
+    if (!writeHistory(list)) return;
+    syncing = true; showSync();
+    let ok = false;
+    try {
+      // Plain text body: Apps Script cannot answer a CORS preflight.
+      const response = await fetch('https://script.google.com/macros/s/' + link.id + '/exec', {
+        method: 'POST', body: JSON.stringify({key: link.key, entries: batch})
+      });
+      ok = (await response.json()).ok === true;
+    } catch(e) { /* Offline: kept here and sent later. */ }
+    if (ok) {
+      const sent = new Set(batch.map(entry => entry.id));
+      const latest = readHistory();
+      latest.forEach(entry => { if (sent.has(entry.id)) entry.synced = true; });
+      ok = writeHistory(latest);
+    }
+    syncing = false; syncFailed = !ok; showSync();
+    if (ok && readHistory().some(entry => !entry.synced)) sync();
+  }
+
   function saveReflection() {
     const entry = {
+      id: newId(),
       date: new Date().toISOString(),
       plannedMinutes: total/60,
       completedMinutes: Math.round(elapsed/60),
       feeling: selectedFeeling,
       note: $('note').value.trim()
     };
-    let saved = false;
-    try {
-      const history = JSON.parse(localStorage.getItem('mindfulnessSessions') || '[]');
-      history.push(entry);
-      localStorage.setItem('mindfulnessSessions', JSON.stringify(history.slice(-100)));
-      saved = true;
-    } catch(e) { /* Storage may be unavailable; practice still works. */ }
+    const saved = writeHistory(readHistory().concat(entry));
+    if (saved) sync();
     $('savedMessage').textContent = saved ? 'บันทึกไว้ในเครื่องนี้แล้ว' : 'เบราว์เซอร์นี้ไม่อนุญาตให้บันทึก';
     $('savedMessage').classList.remove('hidden');
     setTimeout(reset, saved ? 700 : 2500);
   }
   function showHistory() {
-    let history = [];
-    try { history = JSON.parse(localStorage.getItem('mindfulnessSessions') || '[]'); } catch(e) {}
-    if (!Array.isArray(history)) history = [];
+    const history = readHistory();
     const list = $('historyList');
     list.replaceChildren();
     history.slice().reverse().forEach(entry => {
@@ -374,6 +430,7 @@ body.stage-4 .instruction{color:#687184}
     });
     $('historyEmpty').classList.toggle('hidden', history.length > 0);
     $('historyPanel').classList.remove('hidden');
+    sync();
   }
 
   startBtn.addEventListener('click', start);
@@ -391,6 +448,8 @@ body.stage-4 .instruction{color:#687184}
     prepareAudio();
     bell(.2);
   });
+  window.addEventListener('online', sync);
+  window.addEventListener('hashchange', connectFromLink);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !running) return;
     prepareAudio();
@@ -406,6 +465,8 @@ body.stage-4 .instruction{color:#687184}
   $('saveBtn').addEventListener('click', saveReflection);
   showSound();
   reset();
+  connectFromLink();
+  sync();
 })();
 </script>
 </body>
